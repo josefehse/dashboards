@@ -1,2 +1,9 @@
 # Ignore CSV files in tools folder
 tools/law-retention/retention*.csv
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+crash.log
+crash.*.log
