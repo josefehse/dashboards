@@ -1,0 +1,752 @@
+{
+  "version": "Notebook/1.0",
+  "items": [
+    {
+      "type": 1,
+      "content": {
+        "json": "# Key Vault API Version Migration Workbook\n\nUse this workbook to identify Key Vault control-plane requests that use API versions earlier than `2026-02-01`, which retire on **February 27, 2027**. The workbook separates control-plane management calls from data-plane calls, inventories the selected vaults, and explains how to enable the audit telemetry needed for evidence.\n\n> **Important:** No matching log record is not proof that a workload is unaffected. Audit logs begin only after a diagnostic setting is active, can take up to 90 minutes to appear, and do not reveal retiring versions in source code, templates, or automation that ran before logging was enabled."
+      },
+      "name": "text-header"
+    },
+    {
+      "type": 9,
+      "content": {
+        "version": "KqlParameterItem/1.0",
+        "parameters": [
+          {
+            "id": "p-time-range",
+            "version": "KqlParameterItem/1.0",
+            "name": "TimeRange",
+            "label": "Time range",
+            "type": 4,
+            "isRequired": true,
+            "typeSettings": {
+              "selectableValues": [
+                {
+                  "durationMs": 86400000
+                },
+                {
+                  "durationMs": 604800000
+                },
+                {
+                  "durationMs": 2592000000
+                },
+                {
+                  "durationMs": 7776000000
+                }
+              ],
+              "allowCustom": true
+            },
+            "value": {
+              "durationMs": 2592000000
+            }
+          },
+          {
+            "id": "p-subscriptions",
+            "version": "KqlParameterItem/1.0",
+            "name": "Subscriptions",
+            "label": "Subscriptions",
+            "type": 6,
+            "isRequired": true,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "includeAll": false,
+              "showDefault": false
+            },
+            "value": [
+              "value::all"
+            ]
+          },
+          {
+            "id": "p-key-vaults",
+            "version": "KqlParameterItem/1.0",
+            "name": "KeyVaults",
+            "label": "Key vaults",
+            "type": 2,
+            "isRequired": true,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "resources\n| where type =~ 'microsoft.keyvault/vaults'\n| order by name asc\n| project value = tolower(id), label = name, selected = false, group = strcat(resourceGroup, ' / ', subscriptionId)",
+            "crossComponentResources": [
+              "{Subscriptions}"
+            ],
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "includeAll": false,
+              "showDefault": false
+            },
+            "queryType": 1,
+            "resourceType": "microsoft.resourcegraph/resources"
+          },
+          {
+            "id": "p-workspaces",
+            "version": "KqlParameterItem/1.0",
+            "name": "Workspaces",
+            "label": "Log Analytics workspaces",
+            "type": 5,
+            "isRequired": true,
+            "multiSelect": true,
+            "quote": "'",
+            "delimiter": ",",
+            "query": "resources\n| where type =~ 'microsoft.operationalinsights/workspaces'\n| order by name asc\n| project id, label = name, selected = false, group = resourceGroup",
+            "crossComponentResources": [
+              "{Subscriptions}"
+            ],
+            "typeSettings": {
+              "additionalResourceOptions": [
+                "value::all"
+              ],
+              "includeAll": true,
+              "showDefault": false
+            },
+            "queryType": 1,
+            "resourceType": "microsoft.resourcegraph/resources",
+            "value": [
+              "value::all"
+            ]
+          }
+        ],
+        "style": "pills",
+        "queryType": 1,
+        "resourceType": "microsoft.resourcegraph/resources"
+      },
+      "name": "parameters-filters"
+    },
+    {
+      "type": 11,
+      "content": {
+        "version": "LinkItem/1.0",
+        "style": "tabs",
+        "links": [
+          {
+            "id": "tab-summary",
+            "cellValue": "selectedTab",
+            "linkTarget": "parameter",
+            "linkLabel": "Migration Summary",
+            "subTarget": "summary",
+            "style": "link"
+          },
+          {
+            "id": "tab-inventory",
+            "cellValue": "selectedTab",
+            "linkTarget": "parameter",
+            "linkLabel": "Vault Inventory",
+            "subTarget": "inventory",
+            "style": "link"
+          },
+          {
+            "id": "tab-details",
+            "cellValue": "selectedTab",
+            "linkTarget": "parameter",
+            "linkLabel": "API Request Details",
+            "subTarget": "details",
+            "style": "link"
+          },
+          {
+            "id": "tab-education",
+            "cellValue": "selectedTab",
+            "linkTarget": "parameter",
+            "linkLabel": "Education & Diagnostics",
+            "subTarget": "education",
+            "style": "link"
+          }
+        ]
+      },
+      "name": "tabs"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": 0,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "## Migration summary\n\nGreen means that control-plane audit records were observed, every observed control-plane request had an API version, and **no request in the selected time range used a version earlier than `2026-02-01`**. Red requires remediation. Orange means evidence is incomplete: either no control-plane request was observed or one or more requests omitted the operation version. A selected vault absent from this grid is **unverified** because no supported audit records were found in the selected workspace scope."
+            },
+            "name": "summary-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let AuditRecords = union isfuzzy=true\n    (AzureDiagnostics\n    | where ResourceProvider =~ 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n    | extend VaultId = tolower(tostring(_ResourceId)), RequestUriText = tostring(requestUri_s)),\n    (AZKVAuditLogs\n    | extend VaultId = tolower(tostring(_ResourceId)), RequestUriText = tostring(RequestUri));\nAuditRecords\n| where '*' in ({KeyVaults}) or VaultId in~ ({KeyVaults})\n| extend ApiVersion = tostring(OperationVersion)\n| extend IsControlPlane = RequestUriText startswith 'https://management.azure.com/' or RequestUriText startswith 'https://management.usgovcloudapi.net/' or RequestUriText startswith 'https://management.chinacloudapi.cn/'\n| summarize AuditEvents = count(), ControlPlaneRequests = countif(IsControlPlane), UnknownVersionRequests = countif(IsControlPlane and isempty(ApiVersion)), RetiringRequests = countif(IsControlPlane and isnotempty(ApiVersion) and strcmp(ApiVersion, '2026-02-01') < 0), LastAuditEvent = max(TimeGenerated), LastRetiringRequest = maxif(TimeGenerated, IsControlPlane and isnotempty(ApiVersion) and strcmp(ApiVersion, '2026-02-01') < 0), APIversions = make_set(ApiVersion, 20) by VaultId\n| extend Vault = tostring(split(VaultId, '/')[-1])\n| extend Status = case(\n    RetiringRequests > 0, 'Action required',\n    ControlPlaneRequests == 0, 'No control-plane audit events',\n    UnknownVersionRequests > 0, 'Missing operation versions',\n    'No retiring calls observed')\n| project Vault, Status, RetiringRequests, UnknownVersionRequests, ControlPlaneRequests, AuditEvents, LastRetiringRequest, LastAuditEvent, APIversions, VaultId\n| order by RetiringRequests desc, Vault asc",
+              "size": 0,
+              "title": "Key Vault API retirement status",
+              "noDataMessage": "No Key Vault audit records were found for the current selection. This is unverified: confirm the diagnostic setting, selected workspace, time range, and permissions.",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "{Workspaces}"
+              ],
+              "visualization": "table",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Status",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "No retiring calls observed",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Action required",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "No control-plane audit events",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Missing operation versions",
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "gray",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "RetiringRequests",
+                    "formatter": 8,
+                    "formatOptions": {
+                      "palette": "red"
+                    }
+                  },
+                  {
+                    "columnMatch": "VaultId",
+                    "formatter": 5
+                  }
+                ],
+                "filter": true,
+                "rowLimit": 1000,
+                "labelSettings": [
+                  {
+                    "columnId": "Vault",
+                    "label": "Key Vault"
+                  },
+                  {
+                    "columnId": "RetiringRequests",
+                    "label": "Retiring calls"
+                  },
+                  {
+                    "columnId": "ControlPlaneRequests",
+                    "label": "Control-plane calls"
+                  },
+                  {
+                    "columnId": "UnknownVersionRequests",
+                    "label": "Calls missing API version"
+                  },
+                  {
+                    "columnId": "AuditEvents",
+                    "label": "Audit events"
+                  },
+                  {
+                    "columnId": "LastRetiringRequest",
+                    "label": "Last retiring call"
+                  },
+                  {
+                    "columnId": "LastAuditEvent",
+                    "label": "Last audit event"
+                  },
+                  {
+                    "columnId": "APIversions",
+                    "label": "Observed API versions"
+                  }
+                ]
+              }
+            },
+            "name": "summary-api-status"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let AuditRecords = union isfuzzy=true\n    (AzureDiagnostics\n    | where ResourceProvider =~ 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n    | extend VaultId = tolower(tostring(_ResourceId)), RequestUriText = tostring(requestUri_s)),\n    (AZKVAuditLogs\n    | extend VaultId = tolower(tostring(_ResourceId)), RequestUriText = tostring(RequestUri));\nAuditRecords\n| where '*' in ({KeyVaults}) or VaultId in~ ({KeyVaults})\n| where RequestUriText startswith 'https://management.azure.com/' or RequestUriText startswith 'https://management.usgovcloudapi.net/' or RequestUriText startswith 'https://management.chinacloudapi.cn/'\n| extend ApiVersion = tostring(OperationVersion)\n| where isnotempty(ApiVersion) and strcmp(ApiVersion, '2026-02-01') < 0\n| summarize Requests = count(), Vaults = dcount(VaultId), LastSeen = max(TimeGenerated), Operations = make_set(OperationName, 20) by ApiVersion\n| order by Requests desc",
+              "size": 0,
+              "title": "Retiring control-plane API versions observed",
+              "noDataMessage": "No retiring control-plane API version was observed in the selected audit records.",
+              "timeContext": {
+                "durationMs": 0
+              },
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "{Workspaces}"
+              ],
+              "visualization": "table",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "Requests",
+                    "formatter": 8,
+                    "formatOptions": {
+                      "palette": "red"
+                    }
+                  }
+                ],
+                "filter": true,
+                "labelSettings": [
+                  {
+                    "columnId": "ApiVersion",
+                    "label": "Retiring API version"
+                  },
+                  {
+                    "columnId": "Vaults",
+                    "label": "Affected vaults"
+                  },
+                  {
+                    "columnId": "LastSeen",
+                    "label": "Last seen"
+                  }
+                ]
+              }
+            },
+            "name": "summary-version-breakdown"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "selectedTab",
+        "comparison": "isEqualTo",
+        "value": "summary"
+      },
+      "name": "group-summary"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": 0,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "## Vault inventory\n\nThis view joins Key Vault inventory from Azure Resource Graph with actual `AuditEvent` ingestion across the selected Log Analytics workspaces. **All workspaces is the default**, so vault inventory is available without knowing where its diagnostics are sent. Green confirms audit data arrived in the selected workspace scope during the time range. Red means no audit data was observed there and is not proof that diagnostics are absent. The workbook cannot reliably map an individual vault to a specific destination workspace without an ARM diagnostic-settings collector."
+            },
+            "name": "inventory-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "arg('').Resources\n| where type =~ 'microsoft.keyvault/vaults'\n| where '*' in ({Subscriptions}) or subscriptionId in~ ({Subscriptions})\n| where '*' in ({KeyVaults}) or tolower(id) in~ ({KeyVaults})\n| extend VaultId = tolower(id)\n| join kind=leftouter hint.remote=left (\n    union isfuzzy=true\n        (AzureDiagnostics\n        | where ResourceProvider =~ 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n        | extend VaultId = tolower(tostring(_ResourceId)), SourceTable = 'AzureDiagnostics'),\n        (AZKVAuditLogs\n        | extend VaultId = tolower(tostring(_ResourceId)), SourceTable = 'AZKVAuditLogs')\n    | where '*' in ({KeyVaults}) or VaultId in~ ({KeyVaults})\n    | summarize AuditEvents = count(), LastAuditEvent = max(TimeGenerated), LogTables = make_set(SourceTable, 5) by VaultId\n) on VaultId\n| extend AuditEvents = coalesce(AuditEvents, 0)\n              | extend DiagnosticsStatus = iff(AuditEvents > 0, 'Audit data observed', 'No audit data in selected workspace scope')\n              | extend WorkspaceName = '{Workspaces:label}'\n| extend WorkspaceName = iff(AuditEvents > 0, WorkspaceName, 'Selected workspace scope: ' + WorkspaceName)\n| extend AccessModel = iff(tobool(properties.enableRbacAuthorization), 'Azure RBAC', 'Access policies or not set')\n| extend PublicNetworkAccess = case(\n    tolower(tostring(properties.publicNetworkAccess)) == 'disabled', 'Disabled',\n    tostring(properties.publicNetworkAccess) == '', 'Enabled or default',\n    'Enabled')\n| extend NetworkDefaultAction = coalesce(tostring(properties.networkAcls.defaultAction), 'Allow/default')\n| extend PurgeProtection = iff(tobool(properties.enablePurgeProtection), 'Enabled', 'Disabled')\n| extend SoftDeleteRetentionDays = toint(properties.softDeleteRetentionInDays)\n| extend PrivateEndpoints = array_length(properties.privateEndpointConnections)\n| project Vault = name, ResourceGroup = resourceGroup, Subscription = subscriptionId, Location = location, SKU = tostring(properties.sku.name), DiagnosticsStatus, WorkspaceName, AuditEvents, LastAuditEvent, LogTables, AccessModel, PublicNetworkAccess, NetworkDefaultAction, PrivateEndpoints, PurgeProtection, SoftDeleteRetentionDays, TenantId = tostring(properties.tenantId), VaultId, ResourceId = id\n| order by AuditEvents asc, Subscription asc, ResourceGroup asc, Vault asc",
+              "size": 0,
+              "title": "Selected Key Vault configuration",
+              "noDataMessage": "No Key Vaults were found in the selected subscription and vault scope.",
+              "timeContext": {
+                "durationMs": 0
+              },
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "{Workspaces}"
+              ],
+              "visualization": "table",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "DiagnosticsStatus",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Audit data observed",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "==",
+                          "thresholdValue": "No audit data in selected workspace scope",
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "AccessModel",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Azure RBAC",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "PublicNetworkAccess",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Disabled",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "PurgeProtection",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "==",
+                          "thresholdValue": "Enabled",
+                          "representation": "green",
+                          "text": "{0}{1}"
+                        },
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "orange",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "AuditEvents",
+                    "formatter": 8,
+                    "formatOptions": {
+                      "palette": "blue"
+                    }
+                  },
+                  {
+                    "columnMatch": "VaultId",
+                    "formatter": 5
+                  },
+                  {
+                    "columnMatch": "ResourceId",
+                    "formatter": 13,
+                    "formatOptions": {
+                      "linkTarget": "Resource",
+                      "showIcon": true
+                    }
+                  }
+                ],
+                "filter": true,
+                "rowLimit": 1000,
+                "labelSettings": [
+                  {
+                    "columnId": "Vault",
+                    "label": "Key Vault"
+                  },
+                  {
+                    "columnId": "ResourceGroup",
+                    "label": "Resource group"
+                  },
+                  {
+                    "columnId": "DiagnosticsStatus",
+                    "label": "Diagnostics"
+                  },
+                  {
+                    "columnId": "WorkspaceName",
+                    "label": "Log Analytics workspace scope"
+                  },
+                  {
+                    "columnId": "AuditEvents",
+                    "label": "Audit events in range"
+                  },
+                  {
+                    "columnId": "LastAuditEvent",
+                    "label": "Last audit event"
+                  },
+                  {
+                    "columnId": "LogTables",
+                    "label": "Log destination table"
+                  },
+                  {
+                    "columnId": "AccessModel",
+                    "label": "Access control"
+                  },
+                  {
+                    "columnId": "PublicNetworkAccess",
+                    "label": "Public network"
+                  },
+                  {
+                    "columnId": "NetworkDefaultAction",
+                    "label": "Network default"
+                  },
+                  {
+                    "columnId": "PrivateEndpoints",
+                    "label": "Private endpoints"
+                  },
+                  {
+                    "columnId": "PurgeProtection",
+                    "label": "Purge protection"
+                  },
+                  {
+                    "columnId": "SoftDeleteRetentionDays",
+                    "label": "Soft-delete days"
+                  },
+                  {
+                    "columnId": "ResourceId",
+                    "label": "Open resource"
+                  }
+                ]
+              }
+            },
+            "name": "inventory-grid"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "selectedTab",
+        "comparison": "isEqualTo",
+        "value": "inventory"
+      },
+      "name": "group-inventory"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": 0,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "## API request details\n\nThe view below is limited to control-plane requests because the retirement applies only to calls sent to Azure Resource Manager. Data-plane requests to `<vault>.vault.azure.net` are intentionally excluded. Use the request URI, operation, and caller fields to locate the template, SDK, command-line tool, or automation that sets the old version."
+            },
+            "name": "details-help"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let AuditRecords = union isfuzzy=true\n    (AzureDiagnostics\n    | where ResourceProvider =~ 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n    | extend VaultId = tolower(tostring(_ResourceId)), RequestUriText = tostring(requestUri_s), CallerIpText = coalesce(tostring(column_ifexists('CallerIPAddress', '')), tostring(column_ifexists('clientInfo_s', ''))), ResultText = coalesce(tostring(column_ifexists('ResultType', '')), tostring(column_ifexists('resultType_s', '')), tostring(column_ifexists('httpStatusCode_d', '')))),\n    (AZKVAuditLogs\n    | extend VaultId = tolower(tostring(_ResourceId)), RequestUriText = tostring(RequestUri), CallerIpText = tostring(column_ifexists('CallerIpAddress', '')), ResultText = coalesce(tostring(column_ifexists('ResultType', '')), tostring(column_ifexists('HttpStatusCode', ''))));\nAuditRecords\n| where '*' in ({KeyVaults}) or VaultId in~ ({KeyVaults})\n| where RequestUriText startswith 'https://management.azure.com/' or RequestUriText startswith 'https://management.usgovcloudapi.net/' or RequestUriText startswith 'https://management.chinacloudapi.cn/'\n| extend ApiVersion = tostring(OperationVersion)\n| where isnotempty(ApiVersion) and strcmp(ApiVersion, '2026-02-01') < 0\n| summarize Requests = count() by bin(TimeGenerated, {TimeRange:grain}), Vault = tostring(split(VaultId, '/')[-1])\n| order by TimeGenerated asc",
+              "size": 0,
+              "title": "Retiring API calls over time",
+              "noDataMessage": "No retiring control-plane API calls were observed in the selected time range. Review the summary caveats before treating this as complete.",
+              "timeContext": {
+                "durationMs": 0
+              },
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "{Workspaces}"
+              ],
+              "visualization": "timechart",
+              "chartSettings": {
+                "xAxis": "TimeGenerated",
+                "seriesLabelSettings": [
+                  {
+                    "seriesName": "Requests",
+                    "color": "redBright"
+                  }
+                ]
+              }
+            },
+            "name": "details-trend"
+          },
+          {
+            "type": 3,
+            "content": {
+              "version": "KqlItem/1.0",
+              "query": "let AuditRecords = union isfuzzy=true\n    (AzureDiagnostics\n    | where ResourceProvider =~ 'MICROSOFT.KEYVAULT' and Category == 'AuditEvent'\n    | extend\n        VaultId = tolower(tostring(_ResourceId)),\n        RequestUriText = tostring(requestUri_s),\n        CallerIpText = coalesce(tostring(column_ifexists('CallerIPAddress', '')), tostring(column_ifexists('identity_claim_ipaddr_s', ''))),\n        ResultText = coalesce(tostring(column_ifexists('ResultType', '')), tostring(column_ifexists('resultType_s', '')), tostring(column_ifexists('httpStatusCode_d', ''))),\n        CallerIdentityText = iff(isnotempty(tostring(column_ifexists('Identity', ''))), tostring(column_ifexists('Identity', '')), tostring(column_ifexists('identity_s', ''))),\n        CallerNameText = tostring(column_ifexists('identity_claim_name_s', '')),\n        CallerUpnText = iff(isnotempty(tostring(column_ifexists('identity_claim_upn_s', ''))), tostring(column_ifexists('identity_claim_upn_s', '')), tostring(column_ifexists('identity_claim_preferred_username_s', ''))),\n        CallerAppIdText = tostring(column_ifexists('identity_claim_appid_g', '')),\n        CallerObjectIdText = iff(isnotempty(tostring(column_ifexists('identity_claim_oid_g', ''))), tostring(column_ifexists('identity_claim_oid_g', '')), tostring(column_ifexists('identity_claim_objectidentifier_g', ''))),\n        CallerTypeText = tostring(column_ifexists('identity_claim_idtyp_s', '')),\n        ClientInfoText = tostring(column_ifexists('clientInfo_s', '')),\n        CorrelationIdText = tostring(column_ifexists('CorrelationId', ''))),\n    (AZKVAuditLogs\n    | extend\n        VaultId = tolower(tostring(_ResourceId)),\n        RequestUriText = tostring(RequestUri),\n        CallerIpText = tostring(column_ifexists('CallerIpAddress', '')),\n        ResultText = coalesce(tostring(column_ifexists('ResultType', '')), tostring(column_ifexists('HttpStatusCode', ''))),\n        CallerIdentityText = tostring(column_ifexists('Identity', '')),\n        CallerNameText = tostring(column_ifexists('CallerName', '')),\n        CallerUpnText = tostring(column_ifexists('CallerUpn', '')),\n        CallerAppIdText = tostring(column_ifexists('CallerObjectAppId', '')),\n        CallerObjectIdText = tostring(column_ifexists('CallerObjectId', '')),\n        CallerTypeText = tostring(column_ifexists('CallerType', '')),\n        ClientInfoText = tostring(column_ifexists('ClientInfo', '')),\n        CorrelationIdText = tostring(column_ifexists('CorrelationId', '')));\nAuditRecords\n| where '*' in ({KeyVaults}) or VaultId in~ ({KeyVaults})\n| where RequestUriText startswith 'https://management.azure.com/' or RequestUriText startswith 'https://management.usgovcloudapi.net/' or RequestUriText startswith 'https://management.chinacloudapi.cn/'\n| extend ApiVersion = tostring(OperationVersion)\n| extend Identity = todynamic(CallerIdentityText)\n| extend\n    CallerNameText = iff(isempty(CallerNameText), coalesce(tostring(Identity.claim.name), tostring(Identity.claim['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name'])), CallerNameText),\n    CallerUpnText = iff(isempty(CallerUpnText), coalesce(tostring(Identity.claim.upn), tostring(Identity.claim.preferred_username), tostring(Identity.claim['http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn'])), CallerUpnText),\n    CallerAppIdText = iff(isempty(CallerAppIdText), coalesce(tostring(Identity.claim.appid), tostring(Identity.claim.azp)), CallerAppIdText),\n    CallerObjectIdText = iff(isempty(CallerObjectIdText), coalesce(tostring(Identity.claim.oid), tostring(Identity.claim['http://schemas.microsoft.com/identity/claims/objectidentifier'])), CallerObjectIdText),\n    CallerTypeText = iff(isempty(CallerTypeText), tostring(Identity.claim.idtyp), CallerTypeText)\n| where isnotempty(ApiVersion) and strcmp(ApiVersion, '2026-02-01') < 0\n| project TimeGenerated, Vault = tostring(split(VaultId, '/')[-1]), ApiVersion, OperationName, CallerNameText, CallerUpnText, CallerTypeText, CallerAppIdText, CallerObjectIdText, CallerIpText, ClientInfoText, CorrelationIdText, ResultText, RequestUriText, CallerIdentityText, VaultId\n| order by TimeGenerated desc\n| take 5000",
+              "size": 0,
+              "title": "Retiring API request evidence",
+              "noDataMessage": "No retiring control-plane API request was found in the selected time range.",
+              "timeContext": {
+                "durationMs": 0
+              },
+              "timeContextFromParameter": "TimeRange",
+              "queryType": 0,
+              "resourceType": "microsoft.operationalinsights/workspaces",
+              "crossComponentResources": [
+                "{Workspaces}"
+              ],
+              "visualization": "table",
+              "gridSettings": {
+                "formatters": [
+                  {
+                    "columnMatch": "ApiVersion",
+                    "formatter": 18,
+                    "formatOptions": {
+                      "thresholdsOptions": "colors",
+                      "thresholdsGrid": [
+                        {
+                          "operator": "Default",
+                          "thresholdValue": null,
+                          "representation": "redBright",
+                          "text": "{0}{1}"
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "columnMatch": "VaultId",
+                    "formatter": 5
+                  }
+                ],
+                "filter": true,
+                "rowLimit": 5000,
+                "labelSettings": [
+                  {
+                    "columnId": "TimeGenerated",
+                    "label": "Time"
+                  },
+                  {
+                    "columnId": "Vault",
+                    "label": "Key Vault"
+                  },
+                  {
+                    "columnId": "ApiVersion",
+                    "label": "API version"
+                  },
+                  {
+                    "columnId": "OperationName",
+                    "label": "Operation"
+                  },
+                  {
+                    "columnId": "CallerIpText",
+                    "label": "Caller IP"
+                  },
+                  {
+                    "columnId": "CallerNameText",
+                    "label": "Caller name"
+                  },
+                  {
+                    "columnId": "CallerUpnText",
+                    "label": "Caller user / UPN"
+                  },
+                  {
+                    "columnId": "CallerTypeText",
+                    "label": "Caller type"
+                  },
+                  {
+                    "columnId": "CallerAppIdText",
+                    "label": "Application / client ID"
+                  },
+                  {
+                    "columnId": "CallerObjectIdText",
+                    "label": "Object ID"
+                  },
+                  {
+                    "columnId": "ClientInfoText",
+                    "label": "Client info"
+                  },
+                  {
+                    "columnId": "CorrelationIdText",
+                    "label": "Correlation ID"
+                  },
+                  {
+                    "columnId": "ResultText",
+                    "label": "Result"
+                  },
+                  {
+                    "columnId": "RequestUriText",
+                    "label": "Request URI"
+                  },
+                  {
+                    "columnId": "CallerIdentityText",
+                    "label": "Raw identity claims"
+                  }
+                ]
+              }
+            },
+            "name": "details-grid"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "selectedTab",
+        "comparison": "isEqualTo",
+        "value": "details"
+      },
+      "name": "group-details"
+    },
+    {
+      "type": 12,
+      "content": {
+        "version": "NotebookGroup/1.0",
+        "groupType": 0,
+        "items": [
+          {
+            "type": 1,
+            "content": {
+              "json": "# Education: understand the Key Vault APIs\n\n## Why an update is needed\nAll Key Vault **control-plane** API versions earlier than `2026-02-01` retire on **February 27, 2027**. After that date, existing vaults remain, but management operations require control-plane API `2026-02-01` or later. A current stable version also provides newer capabilities, bug fixes, and compatibility with maintained tooling.\n\n## The two API surfaces\n| Surface | Purpose | Example endpoint | Retirement impact |\n| --- | --- | --- | --- |\n| **Control plane** | Create, update, delete, and configure the vault resource, including networking and access-control properties | `https://management.azure.com` | In scope: versions before `2026-02-01` retire |\n| **Data plane** | Work with secrets, keys, certificates, and cryptographic operations | `https://<vault>.vault.azure.net` | Stable data-plane versions are not affected by this retirement; preview versions have a separate lifecycle |\n\nThe two surfaces are independent. Updating a control-plane SDK, ARM template, or Azure CLI does **not** update the data-plane SDK. A date string alone does not identify the API surface, so this workbook first checks the request endpoint.\n\n## Where the version is selected\n- **REST:** the `api-version` query string on the request.\n- **ARM / Bicep:** the `apiVersion` or `resourceType@version`, including child resources such as `vaults/secrets`, `vaults/keys`, and `vaults/accessPolicies`.\n- **Terraform AzAPI:** the versioned resource type. For AzureRM, the provider version determines the API used.\n- **Management and data-plane SDKs:** the package version influences supported API versions; review each SDK independently.\n- **Azure CLI / PowerShell:** the installed tool version influences the API used. Keep tools current.\n- **Azure portal / Cloud Shell:** current portal and Cloud Shell tooling does not replace the need to inspect custom automation.\n\n[Read the full migration guidance](https://learn.microsoft.com/azure/key-vault/general/migrate-api-version) · [Review supported Key Vault REST APIs](https://learn.microsoft.com/rest/api/keyvault/)"
+            },
+            "name": "education-api-basics"
+          },
+          {
+            "type": 1,
+            "content": {
+              "json": "# Enable diagnostic evidence\n\n1. For every vault in scope, open **Key Vault → Monitoring → Diagnostic settings**.\n2. Select **AuditEvent**. The Azure Policy evaluation category is optional for this API-version workbook.\n3. Send the logs to the same selected Log Analytics workspace where practical. Choose either **Azure diagnostics** or **Resource specific** destination table mode.\n4. Save the setting and allow up to **90 minutes** for records to appear.\n5. Return to the **Migration Summary** tab and select the vaults and workspace(s) to inspect.\n\nAt scale, use the built-in Azure Policy for creating diagnostic settings rather than configuring vaults one by one.\n\n## Validate ingestion\nThe workbook understands both log destinations:\n- `AzureDiagnostics`: category `AuditEvent`; request URI in `requestUri_s`.\n- `AZKVAuditLogs`: resource-specific table; request URI in `RequestUri`.\n\nIf the summary is empty, verify the source vault, workspace, destination table, time range, permissions, and the diagnostic setting itself. After enabling logging, perform a harmless management operation if needed to generate a fresh event.\n\n> **Coverage limitation:** diagnostic logs are not backfilled. They show only requests received after the setting took effect. Even a green vault must still be checked in source code, deployment templates, SDK dependency manifests, CLI/PowerShell automation, Terraform, and infrastructure pipelines for old API references.\n\n## Recommended migration workflow\n1. Enable audit logging early enough to observe recurring automation.\n2. Triage red vaults using the **API Request Details** tab.\n3. Search code and deployment repositories for the exact retiring version and Key Vault child-resource versions.\n4. Update to a currently supported stable control-plane API; update management SDKs and tools as needed.\n5. Test behavior changes, especially the Azure RBAC default behavior for newly created vaults with `2026-02-01` or later.\n6. Re-run the workbook and confirm no older control-plane version is observed.\n7. Treat log evidence as one input; confirm migration in every workload source.\n\n[Enable Key Vault logging](https://learn.microsoft.com/azure/key-vault/general/howto-logging) · [Diagnostic settings at scale with Azure Policy](https://learn.microsoft.com/azure/azure-monitor/data-collection/diagnostic-settings-policy-built-in) · [Plan for Azure RBAC defaults](https://learn.microsoft.com/azure/key-vault/general/access-control-default)"
+            },
+            "name": "education-diagnostics"
+          }
+        ]
+      },
+      "conditionalVisibility": {
+        "parameterName": "selectedTab",
+        "comparison": "isEqualTo",
+        "value": "education"
+      },
+      "name": "group-education"
+    }
+  ],
+  "fallbackResourceIds": [],
+  "styleSettings": {
+    "paddingStyle": "wide"
+  },
+  "$schema": "https://github.com/Microsoft/Application-Insights-Workbooks/blob/master/schema/workbook.json"
+}
