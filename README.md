@@ -33,6 +33,7 @@ A collection of Azure Workbooks, Grafana dashboards, and operational tools for m
 | [Application Gateway Troubleshooting](dashboards/appgwtroubleshooting/README.md) | Azure Workbook | Investigate access log errors, latency, and backend issues |
 | [Entra ID Sign-in Analysis](dashboards/entraID/README.md) | Workbook / Grafana | Analyze sign-in patterns and track ADAL-to-MSAL migration |
 | [VNet Flow Log Analysis](dashboards/flowlog/README.md) | Azure Workbook | Analyze virtual network traffic flows and bandwidth usage |
+| [Key Vault API Version Migration](dashboards/keyvaultapi/README.md) | Azure Workbook | Educate operators, inventory Key Vaults, and identify retiring control-plane API calls |
 | [Load Balancer Configuration](dashboards/loadbalancers/README.md) | Azure Workbook | Inventory load balancers with backend pools and health probes |
 | [MANA Assessment](dashboards/MANA/README.md) | Azure Workbook | Identify MANA follow-up candidates and validate guest OS, host hardware, and accelerated traffic |
 | [Virtual Networks Summary](dashboards/vnetsummary/README.md) | Azure Workbook | List VNets and subnets with NSGs and route tables |
