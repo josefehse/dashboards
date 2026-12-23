@@ -7,3 +7,6 @@ tools/law-retention/retention*.csv
 *.tfvars
 crash.log
 crash.*.log
+*.lock.hcl
+*.tfplan.*
+tfplan.*
